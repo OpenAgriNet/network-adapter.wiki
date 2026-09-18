@@ -47,14 +47,14 @@ flowchart TD
     SCHED --> OLDTICKS["pollTick / syncTick / parkSweepTick\n(existing crawl-and-push job,\nuntouched)"]
     SCHED --> NEWTICK["pipelineTick — NEW"]
 
-    NEWTICK --> ASKSB["Ask Sunbird RC:\nwhat capability is this\nprovider bound to?"]
-    ASKSB --> GOTCAP["Confirmed: openagrinet:MandiPrice"]
-    GOTCAP --> STRIP["Strip namespace: MandiPrice"]
-    STRIP --> FINDYAML["pkg/plugin/implementation/MandiPrice/\ncataloguepublish-agmarket/*.yaml"]
+    NEWTICK --> ASKSB["ProviderRecord(ctx, bindingKey)\non sunbirdRegistry"]
+    ASKSB --> ACTS["record.Actions map:\nselect, publish"]
+    ACTS --> FILTER{"publish action present?"}
+    FILTER -- No --> ORPHAN["No publish pipeline for this\ncapability — nothing to run"]
+    FILTER -- Yes --> READ["Read its Mappings field"]
+    READ --> FINDYAML["pkg/plugin/implementation/MandiPrice/\ncataloguepublish-agmarket/mandi-price-agmarket.yaml"]
 
-    FINDYAML --> FOUND{"YAML found?"}
-    FOUND -- No --> ORPHAN["Bound, but no matching YAML\nin that plugin's folder — report, skip"]
-    FOUND -- Yes --> DUE{"schedule.at reached, and\nnot already run today?"}
+    FINDYAML --> DUE{"schedule.at reached, and\nnot already run today?"}
     DUE -- No --> SCHED
     DUE -- Yes --> LOAD["Load mandi-price-agmarket.yaml\n+ its mappings/"]
 
@@ -75,27 +75,111 @@ flowchart TD
     PUB -.signs + forwards.-> DISC["Discovery\n(now searchable)"]
 ```
 
-**Reading it top to bottom:** the adapter starts and reads the config file, which builds the crawler and starts its clock. That clock now runs a fourth tick alongside its three existing ones. This new tick doesn't read a config list of jobs — it starts by **asking Sunbird RC** what this provider is bound to, then derives the folder to look in directly from that capability's name, using the plugin-per-capability structure this repo already has. A capability confirmed but missing its YAML is reported and skipped, never guessed at. Only after a match is found does the schedule check happen, and only then does the pipeline itself run: log in, fetch, match, check, dedupe, build, and publish — ending either as a published catalogue on Discovery, or a reported failure, never a silent partial success.
+**Reading it top to bottom:** the adapter starts and reads the config file, which builds the crawler and starts its clock. That clock now runs a fourth tick alongside its three existing ones. This new tick doesn't read a config list of jobs — it calls `ProviderRecord(ctx, bindingKey)` on the same registry the crawler already holds, the exact method the network's `select` path already calls, and looks for a `"publish"` entry in the actions that comes back. That entry's `Mappings` field is the pipeline YAML's location, handed over by the registry, never derived or guessed. No `"publish"` action means no pipeline to run for that capability — a clean, unambiguous stop. Only once a path is in hand does the schedule check happen, and only then does the pipeline itself run: log in, fetch, match, check, dedupe, build, and publish — ending either as a published catalogue on Discovery, or a reported failure, never a silent partial success.
 
 
 ### 4.1 Sunbird RC — the data we get
 
-For the mandi job, the crawler needs to know who it's publishing as, and whether it's actually allowed to. That comes from **Sunbird RC**, a different network directory than the one used above:
+For the mandi job, the crawler needs to know who it's publishing as, whether it's actually allowed to, and where its pipeline lives. All three come from **Sunbird RC**, a different network directory than the one used above.
 
-```mermaid
-flowchart LR
-    A[Sunbird RC] --> B[Provider ID]
-    A --> C[Capability ID]
-    A --> D[Binding Key]
-    A --> E[Schema]
+**This is the real record, exactly as Sunbird RC answers it today** — one action, `select`, which is how the network already answers a live price lookup:
+
+```json
+{
+    "totalCount": 1,
+    "data": [
+        {
+            "bindingKey": "agmarknet|openagrinet:MandiPrice",
+            "participantId": "agmarknet",
+            "osUpdatedAt": "2026-09-15T10:44:49.073Z",
+            "capabilityCode": "openagrinet:MandiPrice",
+            "osCreatedAt": "2026-09-15T10:44:49.073Z",
+            "actions": [
+                {
+                    "osUpdatedAt": "2026-09-15T10:44:49.073Z",
+                    "method": "GET",
+                    "osUpdatedBy": "e4516ac6-c7bb-4d98-907c-1f0cfc9164e4",
+                    "osid": "1-a2b8577c-d032-4e7c-b5f9-82d969f572cd",
+                    "retryMax": 2,
+                    "path": "/v1/fetch-agmarknet-vistaar",
+                    "mappings": "https://raw.githubusercontent.com/OpenAgriNet/helmcharts/release-0.0.1/quick-start/config/mappings/agmarknet/mandi-price.select.yaml",
+                    "osCreatedAt": "2026-09-15T10:44:49.073Z",
+                    "timeoutMs": 15000,
+                    "osCreatedBy": "e4516ac6-c7bb-4d98-907c-1f0cfc9164e4",
+                    "action": "select",
+                    "status": "active"
+                }
+            ],
+            "osUpdatedBy": "e4516ac6-c7bb-4d98-907c-1f0cfc9164e4",
+            "osCreatedBy": "e4516ac6-c7bb-4d98-907c-1f0cfc9164e4",
+            "osid": "1-8d35a40f-049f-4af4-81c5-b6760e2b1fee",
+            "osOwner": [
+                "e4516ac6-c7bb-4d98-907c-1f0cfc9164e4"
+            ],
+            "status": "active"
+        }
+    ]
+}
 ```
+
+**Proposed — the same record, one new entry added to `actions`:**
+
+```json
+{
+    "totalCount": 1,
+    "data": [
+        {
+            "bindingKey": "agmarknet|openagrinet:MandiPrice",
+            "participantId": "agmarknet",
+            "osUpdatedAt": "2026-09-15T10:44:49.073Z",
+            "capabilityCode": "openagrinet:MandiPrice",
+            "osCreatedAt": "2026-09-15T10:44:49.073Z",
+            "actions": [
+                {
+                    "osUpdatedAt": "2026-09-15T10:44:49.073Z",
+                    "method": "GET",
+                    "osUpdatedBy": "e4516ac6-c7bb-4d98-907c-1f0cfc9164e4",
+                    "osid": "1-a2b8577c-d032-4e7c-b5f9-82d969f572cd",
+                    "retryMax": 2,
+                    "path": "/v1/fetch-agmarknet-vistaar",
+                    "mappings": "https://raw.githubusercontent.com/OpenAgriNet/helmcharts/release-0.0.1/quick-start/config/mappings/agmarknet/mandi-price.select.yaml",
+                    "osCreatedAt": "2026-09-15T10:44:49.073Z",
+                    "timeoutMs": 15000,
+                    "osCreatedBy": "e4516ac6-c7bb-4d98-907c-1f0cfc9164e4",
+                    "action": "select",
+                    "status": "active"
+                },
+                {
+                    "action": "publish",
+                    "mappings": "pkg/plugin/implementation/MandiPrice/cataloguepublish-agmarket/mandi-price-agmarket.yaml",
+                    "status": "active"
+                    // osid, osCreatedAt/By, osUpdatedAt/By: assigned by
+                    // Sunbird RC the moment this entry is actually created —
+                    // not invented here, since it doesn't exist yet.
+                }
+            ],
+            "osUpdatedBy": "e4516ac6-c7bb-4d98-907c-1f0cfc9164e4",
+            "osCreatedBy": "e4516ac6-c7bb-4d98-907c-1f0cfc9164e4",
+            "osid": "1-8d35a40f-049f-4af4-81c5-b6760e2b1fee",
+            "osOwner": [
+                "e4516ac6-c7bb-4d98-907c-1f0cfc9164e4"
+            ],
+            "status": "active"
+        }
+    ]
+}
+```
+
+`select`'s `mappings` field happens to be hosted on GitHub for that one — but nothing about the field requires that. It's carried verbatim, "this type does not interpret it" (§4.3 below). **For `publish`, we keep it local**: the value is the same real, already-existing repo path — `pkg/plugin/implementation/MandiPrice/cataloguepublish-agmarket/mandi-price-agmarket.yaml`. No convention to follow, no name to derive — the registry record just says where it is, in whatever form fits: a URL for `select` today, a local path for `publish`.
+
+`select` also carries `method`, `path`, `timeoutMs`, `retryMax` — a live HTTP call the router uses per request. `publish` doesn't need those: nothing calls it per-request, so those fields are simply left out of its entry, exactly the way the model already allows (`ActionPlan`'s fields are all independent per action).
 
 | We ask for | We get back |
 |---|---|
 | Provider ID | Which seller this is (`agmarknet`) |
 | Capability ID | What it's allowed to serve (`openagrinet:MandiPrice`) |
 | Binding Key | Proof this provider is really tied to this capability |
-| Schema | The shape the published data must match |
+| Actions | Every action this provider serves — `select` for live lookups, `publish` for the catalogue pipeline, each with its own shape |
 
 ### 4.2 Map the capability, verify before publishing
 
@@ -108,33 +192,42 @@ flowchart TD
     B -- Yes --> D[Go ahead]
 ```
 
-### 4.3 Finding the YAML — the capability IS the folder name
+### 4.3 Finding the YAML — filter the actions for `publish`
 
-No separate "where do the pipelines live" setting is needed. This repo already has a convention: **one plugin package per capability, named for the capability it serves.**
+The registry record already lists every action this provider serves. The crawler doesn't need to guess a folder name from the capability string at all — it just looks for the one action named `publish`:
 
 ```mermaid
-flowchart LR
-    A["openagrinet:MandiPrice"] -->|"strip the openagrinet:\nnamespace"| B["MandiPrice"]
-    B --> C["pkg/plugin/implementation/MandiPrice/\n(the existing plugin package)"]
-    C --> D["cataloguepublish-agmarket/\n(one folder inside it)"]
-    D --> E["mandi-price-agmarket.yaml"]
+flowchart TD
+    A["ProviderRecord for\nagmarknet | openagrinet:MandiPrice"] --> B["Its actions list:\nselect, publish"]
+    B --> C{"Filter: action == publish"}
+    C -- Not present --> D["No publish pipeline for\nthis capability — nothing to run"]
+    C -- Found --> E["Read that action's\nmappings field"]
+    E --> F["pkg/plugin/implementation/MandiPrice/\ncataloguepublish-agmarket/mandi-price-agmarket.yaml"]
 ```
 
-Confirmed against the real repo layout — `pkg/plugin/implementation/` already has one folder per capability:
+This lands on the real, already-existing file at `pkg/plugin/implementation/MandiPrice/cataloguepublish-agmarket/mandi-price-agmarket.yaml` — but the crawler never assumed that path from the capability name. The registry told it directly.
 
-```
-pkg/plugin/implementation/
-├── MandiPrice/                       ← serves openagrinet:MandiPrice
-│   ├── MandiPrice.go                 (the existing provider-step plugin)
-│   └── cataloguepublish-agmarket/    ← the publish pipeline lives HERE
-│       ├── mandi-price-agmarket.yaml
-│       └── mappings/*.yaml
-├── WeatherObservation/                ← serves openagrinet:WeatherObservation
-├── AgricultureFacility/               ← serves openagrinet:AgricultureFacility
-└── KnowledgeAdvisory/
-```
+**Why this is better than deriving the folder from the capability name:**
 
-So once Sunbird RC confirms `openagrinet:MandiPrice`, the crawler strips the namespace, gets `MandiPrice`, and looks inside that **already-existing** plugin package's folder for a `cataloguepublish-*/` subfolder holding one YAML. No new "pipeline root" setting, and no chance of the folder location drifting out of sync with what actually serves the capability — it's the same folder either way.
+| | Deriving from the name | Filtering the actions |
+|---|---|---|
+| What decides the location | A naming convention (`openagrinet:MandiPrice` → `MandiPrice/`) that has to hold everywhere | The registry record itself — one field, one source of truth |
+| If the convention breaks (folder renamed, capability doesn't match a folder 1:1) | Silent mismatch, or a guess that's wrong | Impossible — the path comes from data, not a guess |
+| A capability with no publish pipeline | Ambiguous — is a missing folder an error, or just "not implemented yet"? | Clean — the `publish` action simply isn't in the list |
+| Code needed in `sunbirdRegistry` | None | **Also none** — confirmed against the real code: `ProviderRecord.Actions` is already `map[string]ActionPlan`, generic over any action name. It doesn't know or care that `"publish"` is new. |
+
+The `select` action already uses this exact same field (`mappings`) to point at a JSONata mapping file the network fetches. `publish` reuses the identical mechanism to point at a pipeline YAML instead — same field, same registry entity, a different kind of thing living behind it. `ActionPlan.Mappings`'s own doc comment already says as much: *"carried verbatim... this type does not interpret it."* Nothing here fights that contract.
+
+**What this actually takes to build — the full change set:**
+
+| Change | Where | Kind |
+|---|---|---|
+| Add one `"publish"` action entry to mandi's `ProviderSchema` record | Sunbird RC's data (the registry itself) | Data, not code |
+| Call `ProviderRecord(ctx, bindingKey)` from `pipelineTick`, and filter `record.Actions["publish"]` | New code inside `catalogcrawler` | Small — one existing method, one map lookup |
+| Read `Mappings` as a pipeline YAML path when the action is `"publish"` (as opposed to a fetchable mapping URL, its `select` use) | Same new code | A second, documented interpretation of an already-generic field |
+| Anything in `sunbirdRegistry` itself | — | **Nothing.** Verified: the type it returns is already generic over action names. |
+
+Three of those four rows are the crawler's own new logic. The registry side is a data entry, not a deployment of new code.
 
 ### 4.4 The YAML — business logic for steps and calls
 
@@ -215,7 +308,7 @@ flowchart LR
 |---|---|---|
 | Crawler's clock | Already ticking in the background | Starts the mandi check each tick |
 | Sunbird RC | Confirms the provider/capability binding, and IS the source of the capability name | Checked first, every tick (§4.2) |
-| Plugin folder naming | `openagrinet:MandiPrice` → `pkg/plugin/implementation/MandiPrice/` | No config setting — derived from the capability string itself |
+| The `publish` action | Names the pipeline YAML directly, in the registry record's own `mappings` field | Filtered out of `ProviderRecord.Actions`, no guessing (§4.3) |
 | The YAML file | Names the steps, mappings, and publish target | Found inside that plugin's own `cataloguepublish-*/` folder |
 | Crawler's database | Already used for its normal crawl bookkeeping | Will also remember "did this job run today" |
 | The publish step | Sends the built catalogue out | Goes to the provider-adapter's `/publish`, separate from the crawler's usual push to Discovery |
@@ -277,19 +370,18 @@ flowchart TD
     F --> G["Its usual ticks:\npollTick, syncTick, parkSweepTick\n— all untouched"]
     F --> H["NEW: pipelineTick — starts here"]
 
-    H --> SBASK["Ask sunbirdRegistry:\nwhat capability is THIS\nprovider bound to?"]
+    H --> SBASK["ProviderRecord(ctx, bindingKey)\non the held sunbirdRegistry"]
     SBR -.-> SBASK
-    SBASK --> GOTCAP["Confirmed: openagrinet:MandiPrice"]
-    GOTCAP --> STRIP["Strip the namespace: MandiPrice"]
-    STRIP --> FIND["pkg/plugin/implementation/MandiPrice/\ncataloguepublish-agmarket/*.yaml"]
-    FIND --> FOUND{"YAML found?"}
-    FOUND -- No --> ORPHAN["Bound in Sunbird RC, but no\nYAML in that plugin's folder\n— report, do nothing"]
-    FOUND -- Yes --> DUE{"schedule.at reached, and\nnot already run today?"}
+    SBASK --> ACTS["record.Actions\n(map[string]ActionPlan)"]
+    ACTS --> FILTER{"publish action present?"}
+    FILTER -- No --> ORPHAN["No publish pipeline for this\ncapability — nothing to run"]
+    FILTER -- Yes --> READ["Read that action's\nMappings field"]
+    READ --> FIND["pkg/plugin/implementation/MandiPrice/\ncataloguepublish-agmarket/mandi-price-agmarket.yaml"]
+    FIND --> DUE{"schedule.at reached, and\nnot already run today?"}
     DUE -- No --> H
     DUE -- Yes --> J["Runs the mandi job\n(§4.4–4.7)"]
 ```
 
-**In words:** the adapter's `run()` calls `initCrawler()`, which first loads the registry plugin (`mgr.Registry(...)`, configured as `sunbirdRegistry`) before it ever touches the crawler. That same `registry` value is passed into `mgr.Crawler(...)` and on into `Provider.New(...)` — so Sunbird RC isn't a separate side-channel, it's the exact registry object the crawler is holding the whole time. `Provider.New` reads only the crawler's existing config keys (`dbDsn`, `discoveryPushUrl`) — nothing mandi-specific — and starts the `Scheduler`. Three of its ticks are the crawler's existing job, untouched. The new fourth tick, `pipelineTick`, starts by asking Sunbird RC what capability this provider is bound to, strips the namespace off that capability string, and goes straight to that name's own plugin folder under `pkg/plugin/implementation/` to find the pipeline YAML. Bound but missing a YAML is reported and skipped, never guessed at. Only once a match is found does the schedule check happen, and only then does the run itself start.
-
+**In words:** the adapter's `run()` calls `initCrawler()`, which first loads the registry plugin (`mgr.Registry(...)`, configured as `sunbirdRegistry`) before it ever touches the crawler. That same `registry` value is passed into `mgr.Crawler(...)` and on into `Provider.New(...)` — so Sunbird RC isn't a separate side-channel, it's the exact registry object the crawler is holding the whole time. `Provider.New` reads only the crawler's existing config keys (`dbDsn`, `discoveryPushUrl`) — nothing mandi-specific — and starts the `Scheduler`. Three of its ticks are the crawler's existing job, untouched. The new fourth tick, `pipelineTick`, calls `sunbirdRegistry`'s already-existing `ProviderRecord(ctx, bindingKey)` — the same method the `select` path already calls — and looks in the returned `Actions` map for the key `"publish"`. If it's there, its `Mappings` field is the pipeline YAML's path, no guessing involved. If it's absent, there's simply no publish pipeline for that capability. Only once a path is in hand does the schedule check happen, and only then does the run itself start.
 
 
